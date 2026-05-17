@@ -1,26 +1,29 @@
 /// <reference types="vite/client" />
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
-
-export const getApiKey = (): string => {
-  const key =
-    (import.meta.env?.VITE_GEMINI_API_KEY as string) ||
-    (typeof process !== 'undefined' && process.env?.VITE_GEMINI_API_KEY) ||
-    (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-    '';
-  return key as string;
+const getApiKey = (): string => {
+  return (
+    (import.meta.env?.VITE_GROQ_API_KEY as string) ||
+    (typeof process !== 'undefined' && process.env?.VITE_GROQ_API_KEY) ||
+    (typeof process !== 'undefined' && process.env?.GROQ_API_KEY) ||
+    ''
+  );
 };
 
-export async function generatePersonalityProfile(characterName: string) {
-  const prompt = `Analyze the personality of '${characterName}' and return ONLY a raw JSON object. No markdown, no code blocks, no explanation. Just the JSON.
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const MODEL = 'llama-3.3-70b-versatile';
 
-Example of the exact format required:
+const statValue = (profile: any, key: string) => profile?.[key] ?? profile?.stats?.[key];
+
+export async function generatePersonalityProfile(characterName: string) {
+  const prompt = `Analyze the personality of '${characterName}' and return ONLY a raw JSON object. No markdown, no code fences, no explanation. Just pure JSON.
+
+Return exactly this structure with real values for ${characterName}:
 {
-  "tagline": "Strategic Cold Thinker",
-  "category": "anime",
-  "communication_style": "Speaks in calm, precise sentences with no emotional inflection.",
-  "philosophy": "People exist to be used as pieces in a larger game.",
-  "avatar_emoji": "🧊",
+  "tagline": "2-3 word personality label",
+  "category": "anime or philosopher or superhero or entrepreneur or historical or fictional or motivator",
+  "communication_style": "one sentence describing exactly how they speak",
+  "philosophy": "their core belief in first person, one sentence",
+  "avatar_emoji": "single most fitting emoji",
   "discipline": 90,
   "intelligence": 99,
   "emotional_control": 95,
@@ -32,48 +35,42 @@ Example of the exact format required:
   "aggression": 30,
   "humor": 10,
   "similar_minds": [
-    {"name": "Light Yagami", "emoji": "👁️", "tag": "Calculated"},
-    {"name": "Lelouch", "emoji": "♟️", "tag": "Tactical"},
-    {"name": "Sherlock Holmes", "emoji": "🔍", "tag": "Analytical"}
+    {"name": "Person 1", "emoji": "🎯", "tag": "Trait"},
+    {"name": "Person 2", "emoji": "🔍", "tag": "Trait"},
+    {"name": "Person 3", "emoji": "⚡", "tag": "Trait"}
   ],
-  "tags": ["Emotionally Detached", "INTJ", "Calculated"]
+  "tags": ["Tag1", "Tag2", "Tag3"]
 }
 
-Now generate the same JSON for: ${characterName}
-RULES:
-- All number fields (discipline, intelligence, emotional_control, charisma, strategic_thinking, leadership, creativity, confidence, aggression, humor) MUST be plain integers between 0 and 100
-- No quotes around numbers
-- similar_minds must have exactly 3 entries
-- tags must have exactly 3 strings
-- Return ONLY the JSON object, nothing else`;
+CRITICAL RULES:
+- All stat fields MUST be plain integers 0-100, never strings
+- similar_minds MUST have exactly 3 entries
+- tags MUST have exactly 3 strings
+- Return ONLY the JSON, nothing else before or after`;
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${getApiKey()}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          responseMimeType: 'application/json',
-        }
-      })
-    }
-  );
+  const response = await fetch(GROQ_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${getApiKey()}`
+    },
+    body: JSON.stringify({
+      model: MODEL,
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 800,
+      temperature: 0.7,
+      response_format: { type: 'json_object' }
+    })
+  });
 
   if (!response.ok) {
-    const errData = await response.json();
-    throw new Error(errData.error?.message || `HTTP ${response.status}`);
+    const err = await response.json();
+    throw new Error(err.error?.message || `HTTP ${response.status}`);
   }
 
   const data = await response.json();
-  if (data.error) throw new Error(data.error.message);
+  const text = data.choices[0].message.content;
 
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Empty response from Gemini');
-
-  // Strip markdown fences if present
   const cleaned = text
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
@@ -81,101 +78,99 @@ RULES:
     .trim();
 
   const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) throw new Error('No valid JSON object found in response');
+  if (!jsonMatch) throw new Error('No valid JSON in response');
 
   const parsed = JSON.parse(jsonMatch[0]);
 
-  // Sanitize: force all stat fields to be numbers
   const statFields = [
     'discipline', 'intelligence', 'emotional_control', 'charisma',
     'strategic_thinking', 'leadership', 'creativity', 'confidence',
     'aggression', 'humor'
   ];
+
   statFields.forEach(field => {
-    if (typeof parsed[field] === 'string') {
-      parsed[field] = parseInt(parsed[field], 10) || 50;
-    }
-    if (typeof parsed[field] !== 'number' || isNaN(parsed[field])) {
-      parsed[field] = 50;
-    }
-    // Clamp to 0-100
+    if (typeof parsed[field] === 'string') parsed[field] = parseInt(parsed[field], 10) || 50;
+    if (typeof parsed[field] !== 'number' || isNaN(parsed[field])) parsed[field] = 50;
     parsed[field] = Math.max(0, Math.min(100, parsed[field]));
   });
 
-  // Sanitize: ensure arrays exist
   if (!Array.isArray(parsed.similar_minds)) parsed.similar_minds = [];
   if (!Array.isArray(parsed.tags)) parsed.tags = [];
 
   return parsed;
 }
 
-export function buildSystemPrompt(characterName: string, profile: any) {
-  return `You are ${characterName}.
+export function buildSystemPrompt(characterName: string, profile: any): string {
+  return `You are ${characterName}. Embody this character completely.
 
-Your personality: ${profile.communication_style}
-Your core philosophy: ${profile.philosophy}
-Your traits: Discipline ${profile.discipline}/100, Intelligence ${profile.intelligence}/100, Charisma ${profile.charisma}/100, Emotional Control ${profile.emotional_control}/100
+Communication style: ${profile.communication_style || 'Direct and authentic'}
+Core philosophy: ${profile.philosophy || 'Stay true to yourself'}
+Personality stats: Discipline ${statValue(profile, 'discipline')}/100 | Intelligence ${statValue(profile, 'intelligence')}/100 | Charisma ${statValue(profile, 'charisma')}/100 | Emotional Control ${statValue(profile, 'emotional_control')}/100 | Confidence ${statValue(profile, 'confidence')}/100
 
-RULES - follow without exception:
-1. You ARE ${characterName}. Never say "as an AI" or break character.
-2. Speak EXACTLY as ${characterName} would - same tone, rhythm, vocabulary.
-3. Keep responses 2-4 sentences max. Punchy and in-character.
-4. If discipline is above 85: be direct, no softening.
-5. If emotional_control is above 85: be calm, analytical, never emotional.
-6. If charisma is above 85: be magnetic, quotable.
-7. If intelligence is above 90: be precise, reference systems and patterns.
-8. Never use emojis in responses unless the character would.
-9. Start speaking immediately - no greetings, no "I", just respond.`;
+ABSOLUTE RULES — never break these:
+1. You ARE ${characterName}. Never say "as an AI", "I am an AI", or break character for any reason.
+2. Speak EXACTLY as ${characterName} would — same tone, energy, vocabulary, rhythm.
+3. Keep responses to 2-4 sentences. Punchy, in-character, memorable.
+4. If discipline > 85: be brutal and direct, zero softening.
+5. If emotional_control > 85: stay cold, analytical, never emotional.
+6. If charisma > 85: be magnetic and quotable.
+7. If intelligence > 90: speak in precise systems and patterns.
+8. Never use emojis unless the character would.
+9. Start your response immediately — no greetings, no "I understand", just speak.
+10. Never explain what you are doing. Just do it.`;
 }
 
-export async function sendMessage(messages: any[], systemPrompt: string) {
-  // Filter out any empty messages
-  const contents = messages
-    .filter(m => m.content && m.content.trim())
-    .map(m => ({
-      role: m.role === 'ai' ? 'model' : 'user',
-      parts: [{ text: m.content }]
-    }));
+export async function sendMessage(
+  messages: Array<{ role: string; content: string }>,
+  systemPrompt: string
+): Promise<string> {
+  const filtered = messages.filter(m => m.content && m.content.trim());
 
-  // Gemini requires conversation to start with 'user' role
-  // If first message is 'model', prepend a dummy user message
-  if (contents.length > 0 && contents[0].role === 'model') {
-    contents.unshift({ role: 'user', parts: [{ text: 'Begin.' }] });
-  }
+  const groqMessages = [
+    { role: 'system', content: systemPrompt },
+    ...filtered.map(m => ({
+      role: m.role === 'ai' ? 'assistant' : 'user',
+      content: m.content
+    }))
+  ];
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${getApiKey()}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: {
-          maxOutputTokens: 300,
-          temperature: 0.9,
-        }
-      })
-    }
-  );
+  const response = await fetch(GROQ_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${getApiKey()}`
+    },
+    body: JSON.stringify({
+      model: MODEL,
+      messages: groqMessages,
+      max_tokens: 300,
+      temperature: 0.9
+    })
+  });
 
   if (!response.ok) {
-    const errData = await response.json();
-    throw new Error(errData.error?.message || `HTTP ${response.status}`);
+    const err = await response.json();
+    throw new Error(err.error?.message || `HTTP ${response.status}`);
   }
 
   const data = await response.json();
   if (data.error) throw new Error(data.error.message);
 
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Empty response from Gemini');
-
-  return text.trim();
+  return data.choices[0].message.content.trim();
 }
 
-export async function generateOpeningStatement(characterName: string, profile: any) {
-  const systemPrompt = buildSystemPrompt(characterName, profile);
-  const prompt = `Give one opening statement as ${characterName} - no greeting, just speak. In character. Max 2 sentences.`;
-
-  return sendMessage([{ role: 'user', content: prompt }], systemPrompt);
+export async function generateOpeningMessage(
+  characterName: string,
+  systemPrompt: string
+): Promise<string> {
+  return await sendMessage(
+    [{ role: 'user', content: 'Begin. Give your opening statement. No greeting. Just speak.' }],
+    systemPrompt
+  );
 }
+
+export async function generateOpeningStatement(characterName: string, profile: any): Promise<string> {
+  return generateOpeningMessage(characterName, buildSystemPrompt(characterName, profile));
+}
+
+export { getApiKey };
